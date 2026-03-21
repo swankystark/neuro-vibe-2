@@ -39,6 +39,12 @@
             </div>
         </div>
 
+        <!-- ── Vibe Coding (Manual Controls) ── -->
+        <div class="manual-controls">
+            <h3>Vibe Coding Panel</h3>
+            <button id="unlock-vibe-btn" class="primary-btn" style="width: 100%; border-radius: 8px; background: rgba(255, 60, 60, 0.2); border: 1px solid rgba(255, 60, 60, 0.5); color: #ff6b6b; padding: 12px; font-weight: 600;">🔓 Unlock Current State</button>
+        </div>
+
         <!-- ── Chat Area ── -->
         <div id="chat-container" class="chat-area">
             <div class="system-msg">Press Connect to start</div>
@@ -59,9 +65,14 @@
 
         <!-- ── Footer ── -->
         <footer>
-            <span>Model: <strong id="model-name">gemini-2.5-flash</strong></span>
+            <span>Model: <strong id="model-name">gemini-2.0-flash-exp</strong></span>
         </footer>
 
+    </div>
+
+    <!-- ── Lightbox for screenshot preview ── -->
+    <div id="neuro-lightbox" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.85); z-index:99999; align-items:center; justify-content:center; cursor:zoom-out;" onclick="this.style.display='none'">
+        <img id="neuro-lightbox-img" src="" alt="Verification screenshot" style="max-width:95%; max-height:95%; border-radius:10px; box-shadow:0 8px 40px rgba(0,0,0,0.6);">
     </div>
 
     <!-- Scripts -->

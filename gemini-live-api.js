@@ -12,12 +12,15 @@ export class GeminiLiveAPI {
         this.onClose = null;
     }
 
+
+
     connect(config = {}) {
         return new Promise((resolve, reject) => {
+            console.log("Attempting to connect to:", this.url);
             this.socket = new WebSocket(this.url);
 
             this.socket.onopen = () => {
-                console.log("Connected to Gemini API");
+                console.log("WebSocket opened. Sending setup...");
                 this.sendSetup(config);
                 if (this.onOpen) this.onOpen();
                 resolve();
@@ -29,17 +32,17 @@ export class GeminiLiveAPI {
                     data = await data.text();
                 }
                 const response = JSON.parse(data);
+                console.log("Receiving message:", response);
                 if (this.onMessage) this.onMessage(response);
             };
 
             this.socket.onclose = (event) => {
-                console.log("Disconnected from Gemini API", event);
+                console.warn("WebSocket closed. Code:", event.code, "Reason:", event.reason);
                 if (this.onClose) this.onClose(event);
             };
 
             this.socket.onerror = (error) => {
-                console.error("Gemini API Error details:", error);
-                if (this.onMessage) this.onMessage({ error: "WebSocket Error. Check API Key and internet connection." });
+                console.error("WebSocket Error Object:", error);
                 reject(error);
             };
         });
@@ -65,6 +68,7 @@ export class GeminiLiveAPI {
                 tools: config.tools || []
             }
         };
+        console.log("Sending setupMessage:", JSON.parse(JSON.stringify(setupMessage)));
         this.send(setupMessage);
     }
 
@@ -85,16 +89,15 @@ export class GeminiLiveAPI {
     send(message) {
         if (this.socket && this.socket.readyState === WebSocket.OPEN) {
             this.socket.send(JSON.stringify(message));
+        } else {
+            console.warn("Tried to send, but socket is not open. State:", this.socket?.readyState);
         }
     }
 
     sendAudio(base64Data) {
         this.send({
             realtimeInput: {
-                audio: {
-                    mimeType: "audio/pcm;rate=16000",
-                    data: base64Data
-                }
+                mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: base64Data }]
             }
         });
     }
@@ -102,18 +105,16 @@ export class GeminiLiveAPI {
     sendVideo(base64Data, mimeType = "image/jpeg") {
         this.send({
             realtimeInput: {
-                video: {
-                    mimeType: mimeType,
-                    data: base64Data
-                }
+                mediaChunks: [{ mimeType: mimeType, data: base64Data }]
             }
         });
     }
 
     sendText(text) {
         this.send({
-            realtimeInput: {
-                text: text
+            clientContent: {
+                turns: [{ role: "user", parts: [{ text: text }] }],
+                turnComplete: true
             }
         });
     }

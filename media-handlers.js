@@ -79,6 +79,17 @@ export class VideoHandler {
         this.latency = 0;
         this.topBlendshapes = [];
         this.cognitiveStages = [];
+
+        // State Tracking for Orchestrator Logic
+        this.gazeHistory = []; // Stores {x, y, time}
+        this.baseFaceArea = null;
+        this.lastTriggerTime = {}; // Cooldowns per trigger
+        
+        // Stability and Lockout
+        this.lockoutUntil = 0;
+        this.isInterventionSuccessful = false;
+        this.lastSuccessfulTrigger = null;
+        this.normalStateStartTime = null;
     }
     async initMediaPipe() {
         try {
@@ -89,16 +100,32 @@ export class VideoHandler {
             this.faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
                 baseOptions: {
                     modelAssetPath: modelPath,
-                    delegate: "CPU"
+                    delegate: "GPU" // Prefer GPU for these complex calculations
                 },
                 outputFaceBlendshapes: true,
                 runningMode: "VIDEO",
                 numFaces: 1
             });
-            console.log("MediaPipe Face Landmarker loaded from local extension path!");
+            console.log("MediaPipe Face Landmarker loaded for Orchestrator!");
         } catch (e) {
             console.error("Failed to load Face Landmarker", e);
         }
+    }
+
+    lockDetection() {
+        this.isLockedForVerification = true;
+        this.isInterventionSuccessful = false; // Reset success tracker for the new intervention
+        console.log("Biomarker detection LOCKED for verification loop");
+    }
+
+    unlockDetection(success) {
+        this.isLockedForVerification = false;
+        this.isInterventionSuccessful = success;
+        this.lastTriggerTime = {}; // Reset global cooldowns so they don't immediately fire on unlocking
+        if (success) {
+            this.lockoutUntil = Date.now() + 30000; // 30 second hard lock for demo purposes
+        }
+        console.log(`Biomarker detection UNLOCKED. Verification Success: ${success}`);
     }
 
     async start(type = 'camera') {
@@ -167,86 +194,126 @@ export class VideoHandler {
     }
 
     analyzeBiomarkers(results) {
-        if (!results.faceBlendshapes || results.faceBlendshapes.length === 0) return;
+        if (!results.faceLandmarks || results.faceLandmarks.length === 0) return;
         if (!this.onBiomarkerDetected) return;
 
-        this.topBlendshapes = [...results.faceBlendshapes[0].categories]
-            .sort((a, b) => b.score - a.score)
-            .slice(0, 8);
-
-        const shapes = results.faceBlendshapes[0].categories;
         const now = Date.now();
+        if (this.isLockedForVerification) return; // Wait indefinitely until verification finishes
+        if (now < (this.lockoutUntil || 0)) return; // Global lockout
 
-        // Find relevant blendshape scores
-        let squintLeft = 0, squintRight = 0, frownLeft = 0, frownRight = 0, eyeClosedLeft = 0, eyeClosedRight = 0;
-        let browInnerUp = 0, browDownLeft = 0, browDownRight = 0, mouthPucker = 0, mouthPressLeft = 0, mouthPressRight = 0;
-        
-        shapes.forEach(shape => {
-            if (shape.categoryName === 'eyeSquintLeft') squintLeft = shape.score;
-            if (shape.categoryName === 'eyeSquintRight') squintRight = shape.score;
-            if (shape.categoryName === 'mouthFrownLeft') frownLeft = shape.score;
-            if (shape.categoryName === 'mouthFrownRight') frownRight = shape.score;
-            if (shape.categoryName === 'eyeBlinkLeft') eyeClosedLeft = shape.score;
-            if (shape.categoryName === 'eyeBlinkRight') eyeClosedRight = shape.score;
-            if (shape.categoryName === 'browInnerUp') browInnerUp = shape.score;
-            if (shape.categoryName === 'browDownLeft') browDownLeft = shape.score;
-            if (shape.categoryName === 'browDownRight') browDownRight = shape.score;
-            if (shape.categoryName === 'mouthPucker') mouthPucker = shape.score;
-            if (shape.categoryName === 'mouthPressLeft') mouthPressLeft = shape.score;
-            if (shape.categoryName === 'mouthPressRight') mouthPressRight = shape.score;
+        const landmarks = results.faceLandmarks[0];
+        const shapes = results.faceBlendshapes[0].categories;
+
+        // 1. Extract raw blendshape scores
+        let scores = {};
+        shapes.forEach(s => scores[s.categoryName] = s.score);
+
+        const squint = (scores['eyeSquintLeft'] + scores['eyeSquintRight']) / 2;
+        const browInnerUp = scores['browInnerUp'];
+        const frown = (scores['browDownLeft'] + scores['browDownRight'] + scores['mouthFrownLeft'] + scores['mouthFrownRight']) / 4;
+
+        // 2. Geometric Calculations
+        // A. Face Size (Lean-In)
+        let minX = 1, minY = 1, maxX = 0, maxY = 0;
+        landmarks.forEach(p => {
+            minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
+            maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
         });
+        const currentFaceArea = (maxX - minX) * (maxY - minY);
+        if (this.baseFaceArea === null) this.baseFaceArea = currentFaceArea;
+        const leanInRatio = currentFaceArea / this.baseFaceArea;
 
-        // Calculate 5 Stages (0.0 to 1.0)
-        let focused = Math.min(1.0, (squintLeft + squintRight) / 2 * 1.5);
-        let confused = Math.min(1.0, (browInnerUp + browDownLeft + browDownRight + mouthPucker + squintLeft) / 3);
-        let irritated = Math.min(1.0, (browDownLeft + browDownRight + mouthPressLeft + mouthPressRight + frownLeft + frownRight) / 3);
-        let overwhelmed = Math.min(1.0, (eyeClosedLeft + eyeClosedRight) / 2 * 1.5);
-        let neutral = Math.max(0, 1.0 - (focused + confused + irritated + overwhelmed));
+        // B. Gaze Tracking
+        const leftIris = landmarks[468];
+        const rightIris = landmarks[473];
+        const currentGaze = { x: (leftIris.x + rightIris.x) / 2, y: (leftIris.y + rightIris.y) / 2 };
+        
+        this.gazeHistory.push({ x: currentGaze.x, y: currentGaze.y, time: now });
+        if (this.gazeHistory.length > 30) this.gazeHistory.shift(); // Keep ~2 seconds at 15fps
 
-        // Store stages
-        this.cognitiveStages = [
-            { name: "NEUTRAL", score: neutral, color: "#94a3b8" },
-            { name: "FOCUSED", score: focused, color: "#3b82f6" },
-            { name: "CONFUSED", score: confused, color: "#eab308" },
-            { name: "IRRITATED", score: irritated, color: "#ef4444" },
-            { name: "OVERWHELMED", score: overwhelmed, color: "#8b5cf6" }
-        ].sort((a,b) => b.score - a.score); // Sort by highest
+        // 3. Orchestrator Logic Map
+        const triggers = [];
+        const cooldown = 8000; // DEMO MODE: 8s cooldown instead of 30s
 
-        const dominant = this.cognitiveStages[0];
-        const cooldownMs = 5000; 
+        const checkTrigger = (id, condition, whisper) => {
+            // ONLY ALLOW ONE TRIGGER AT A TIME
+            if (triggers.length > 0) return;
 
-        if (dominant.score > 0.4) {
-            if (dominant.name === "IRRITATED") {
-                this.setLabel("IRRITATED");
-                if (now - this.lastFrownTime > cooldownMs) {
-                    this.lastFrownTime = now;
-                    console.log("Biomarker Trigger: IRRITATED");
-                    this.onBiomarkerDetected("[SYSTEM BIOMARKER DETECTED: User is IRRITATED/FRUSTRATED. Generate soothing, cool-toned CSS (blues, greens) with soft borders to calm them down.]");
-                }
-            } else if (dominant.name === "CONFUSED") {
-                this.setLabel("CONFUSED");
-                if (now - this.lastSquintTime > cooldownMs) {
-                    this.lastSquintTime = now;
-                    console.log("Biomarker Trigger: CONFUSED");
-                    this.onBiomarkerDetected("[SYSTEM BIOMARKER DETECTED: User is CONFUSED/STRAINING. Enhance readability with larger text, higher contrast, and clearer layout.]");
-                }
-            } else if (dominant.name === "OVERWHELMED") {
-                this.setLabel("OVERWHELMED");
-                if (now - this.lastEyeClosedTime > cooldownMs) {
-                    this.lastEyeClosedTime = now;
-                    console.log("Biomarker Trigger: OVERWHELMED");
-                    this.onBiomarkerDetected("[SYSTEM BIOMARKER DETECTED: User is OVERWHELMED/SENSORY OVERLOAD. Dim the interface, use dark mode, minimize movement, and simplify the screen drastically.]");
+            // Success State Persistence: 
+            // If the last intervention was successful (user returned to normal), 
+            // do NOT re-send the same trigger again unless a DIFFERENT trigger has since occurred.
+            if (this.isInterventionSuccessful && this.lastSuccessfulTrigger === id) {
+                return;
+            }
+
+            if (condition && (now - (this.lastTriggerTime[id] || 0) > cooldown)) {
+                this.lastTriggerTime[id] = now;
+                this.lastSuccessfulTrigger = id;
+                this.isInterventionSuccessful = false; // Reset success state when a new trigger occurs
+                triggers.push({ id, whisper });
+                this.setLabel(id);
+                this.lockoutUntil = now + 5000; // Immediate 5s debounce until main.js catches it and locks indefinitely
+            }
+        };
+
+        // 1. Sensory: Squinting (Lowered threshold, removed smile condition so it's easier to hit)
+        checkTrigger("SENSORY", (squint > 0.25), "[TRIGGER: Sensory Overload (ASD) Detected. Action: activate sensory_shield.]");
+
+        // 2. Focus: Rapid Eye Darting (> 4 shifts/sec)
+        const recentHistory = this.gazeHistory.filter(h => now - h.time < 1000);
+        let shifts = 0;
+        for (let i = 1; i < recentHistory.length; i++) {
+            const dist = Math.sqrt(Math.pow(recentHistory[i].x - recentHistory[i-1].x, 2) + Math.pow(recentHistory[i].y - recentHistory[i-1].y, 2));
+            if (dist > 0.03) shifts++; // Threshhold for a significant shift
+        }
+        checkTrigger("ADHD DISTRACTION", (shifts > 2), "[TRIGGER: ADHD Distraction Detected. Action: activate the_purge.]");
+
+        // 3. Reading: Inner Brow Raise
+        checkTrigger("DYSLEXIC EFFORT", (browInnerUp > 0.3), "[TRIGGER: Dyslexic Effort Detected. Action: activate text_expander.]");
+
+        // 4. Cognitive: Lean-In + Frown
+        checkTrigger("COGNITIVE OVERLOAD", (leanInRatio > 1.05 && frown > 0.2), "[TRIGGER: Cognitive Overload Detected. Action: activate the_simplifier.]");
+
+
+
+        // 4. Track "Normal Face" for Success State Persistence
+        if (triggers.length === 0) {
+            if (!this.normalStateStartTime) this.normalStateStartTime = now;
+            else if (now - this.normalStateStartTime > 3000) {
+                // User has been normal for > 3s
+                if (this.lastSuccessfulTrigger) {
+                    this.isInterventionSuccessful = true;
                 }
             }
+        } else {
+            this.normalStateStartTime = null;
         }
+
+        // Send all detected triggers to Gemini
+        triggers.forEach(t => {
+            console.log("Biomarker Trigger:", t.id);
+            this.onBiomarkerDetected(t.whisper);
+        });
+
+        // Update UI visualization data
+        this.cognitiveStages = Object.keys(this.lastTriggerTime).map(key => ({
+            name: key,
+            score: (now - this.lastTriggerTime[key] < 3000) ? 1.0 : 0.0,
+            color: (this.isInterventionSuccessful && this.lastSuccessfulTrigger === key) ? "#10b981" : "#3b82f6"
+        })).filter(s => s.score > 0);
     }
 
     setLabel(text) {
+        if (!this.activeLabels) this.activeLabels = new Set();
         this.activeLabels.add(text);
-        if (this.labelTimeout) clearTimeout(this.labelTimeout);
-        this.labelTimeout = setTimeout(() => {
+        if (this.labelTimeouts) {
+             if (this.labelTimeouts[text]) clearTimeout(this.labelTimeouts[text]);
+        } else {
+            this.labelTimeouts = {};
+        }
+        this.labelTimeouts[text] = setTimeout(() => {
             this.activeLabels.delete(text);
-        }, 2000);
+        }, 3000);
     }
 
     drawResults(results) {
