@@ -311,7 +311,7 @@ async function handleToolCall(toolCall) {
 const OR_KEY = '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';
 
 function buildVerifyPrompt(reason) {
-    return `You are a visual QA agent verifying UI changes on webpages.
+    return `You are a strict visual QA agent verifying UI changes on webpages.
 Your job is to look at the provided screenshot and confirm if the requested UI change is visibly present.
 
 The requested UI change was: "${reason}"
@@ -320,9 +320,9 @@ Analyze the screenshot:
 1. Does the visual state of the page match the intent of the requested change?
 2. If the request involves spacing, margins, or text size, DO NOT BE STRICT. If the text looks reasonably large or spaced out compared to standard websites, consider it CONFIRMED.
 3. If the request involves removing elements, are they mostly absent?
-4. If the request involves visual effects (blur, dimming), are they visible?
+4. If a specific color change is requested (like "blue background", "brown", "dimming", "dark mode"), you MUST verify the MAIN BACKGROUND area is actively that color. Do NOT confuse text color with background color! If the background is still white or light, YOU MUST REPLY NOT CONFIRMED.
 
-CRITICAL: Be EXTREMELY lenient with spacing, padding, and font-size evaluations. Open source models often struggle with exact spatial reasoning. If the change seems even partially applied, reply CONFIRMED.
+CRITICAL: Be extremely lenient with spacing. However, be  STRICT about background colors and overall page filters. If a colored background or dark filter is requested, and the page background remains white, FAIL IT, confirm it if atlaest 50% of the page is coloredl. Do not hallucinate colors or confuse text color with background color.
 
 Reply in EXACTLY this format — no extra text:
 RESULT: [CONFIRMED] or [NOT CONFIRMED]

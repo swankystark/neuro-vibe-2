@@ -97,7 +97,10 @@ export class GeminiLiveAPI {
     sendAudio(base64Data) {
         this.send({
             realtimeInput: {
-                mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: base64Data }]
+                audio: {
+                    mimeType: "audio/pcm;rate=16000",
+                    data: base64Data
+                }
             }
         });
     }
@@ -105,16 +108,18 @@ export class GeminiLiveAPI {
     sendVideo(base64Data, mimeType = "image/jpeg") {
         this.send({
             realtimeInput: {
-                mediaChunks: [{ mimeType: mimeType, data: base64Data }]
+                video: {
+                    mimeType: mimeType,
+                    data: base64Data
+                }
             }
         });
     }
 
     sendText(text) {
         this.send({
-            clientContent: {
-                turns: [{ role: "user", parts: [{ text: text }] }],
-                turnComplete: true
+            realtimeInput: {
+                text: text
             }
         });
     }
