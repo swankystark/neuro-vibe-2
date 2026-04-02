@@ -2,3 +2,4 @@ node_modules/
 package-lock.json
 face_landmarker.task
 *.task
+.env

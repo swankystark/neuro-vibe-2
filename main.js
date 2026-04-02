@@ -308,7 +308,28 @@ async function handleToolCall(toolCall) {
 // ── Verification fallback chain ──────────────────────────────────────────────
 // Order: Gemini 2.5 Flash Lite → Gemma 3 27B → Gemma 3 4B → RiverFlow v2 Pro
 // 429 / quota errors are caught silently and the next provider is tried.
-const OR_KEY = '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';
+let OR_KEY = '';
+let GROQ_KEY = '';
+
+async function loadEnvKeys() {
+    if (OR_KEY && GROQ_KEY) return;
+    try {
+        const response = await fetch(chrome.runtime.getURL('.env'));
+        const text = await response.text();
+        const lines = text.split('\n');
+        for (const line of lines) {
+            if (line.includes('=')) {
+                const parts = line.split('=');
+                const key = parts[0].trim();
+                const value = parts.slice(1).join('=').trim();
+                if (key === 'OPENROUTER_API_KEY') OR_KEY = value;
+                if (key === 'GROQ_API_KEY') GROQ_KEY = value;
+            }
+        }
+    } catch (e) {
+        console.warn('Could not load .env file. Ensure it is included in the root folder.', e);
+    }
+}
 
 function buildVerifyPrompt(reason) {
     return `You are a strict visual QA agent verifying UI changes on webpages.
@@ -330,9 +351,9 @@ REASON: [One brief sentence describing exactly what visual evidence supports you
 }
 
 async function verifyWithFallback(base64, reason) {
+    await loadEnvKeys();
     const prompt = buildVerifyPrompt(reason);
     const dataUrl = `data:image/jpeg;base64,${base64}`;
-    const GROQ_KEY = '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';
 
     console.group('🔍 Verification via OpenRouter');
     try {

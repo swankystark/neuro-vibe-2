@@ -35,7 +35,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "lib/mediapipe/*"
+        "lib/mediapipe/*",
+        ".env"
       ],
       "matches": [
         "<all_urls>"
